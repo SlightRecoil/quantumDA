@@ -1,78 +1,81 @@
-# Trains a small neural network to predict wine quality from different values, printing timing and train/validation/test metrics each epoch.
-#
-import time
 from pathlib import Path
 
 import pandas as pd
 import torch
-import torch.nn as nn
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
+from torch import nn
+from torch.utils.data import DataLoader, TensorDataset
 
 torch.manual_seed(42)
 
-# data: 70% train / 20% validation / 10% test
-df = pd.read_csv(Path(__file__).parent / "Data" / "winequality-red.csv")
-X = df.drop(columns="quality").values
-y = df["quality"].values
+# wine dataset
+data = pd.read_csv(Path(__file__).parent / "Data" / "winequality-red.csv").dropna()
+X = data.drop(columns="quality")
+y = data[["quality"]]
 
-X_tv, X_test, y_tv, y_test = train_test_split(X, y, test_size=0.10, random_state=42)
-X_train, X_val, y_train, y_val = train_test_split(X_tv, y_tv, test_size=0.20 / 0.90, random_state=42)
-
-scaler = StandardScaler().fit(X_train) # statistics from training data only
-X_train, X_val, X_test = [torch.tensor(scaler.transform(a), dtype=torch.float32)
-                          for a in (X_train, X_val, X_test)]
-y_train, y_val, y_test = [torch.tensor(a, dtype=torch.float32).view(-1, 1)
-                          for a in (y_train, y_val, y_test)]
-
-# model, loss, optimizer
-model = nn.Sequential(
-    nn.Linear(11, 20), nn.ReLU(),
-    nn.Linear(20, 20), nn.ReLU(),
-    nn.Linear(20, 10), nn.ReLU(),
-    nn.Linear(10, 1),
+# train / validation / test split (70,20,10)
+X_tv, X_test, y_tv, y_test = train_test_split(X, y, test_size=0.1, random_state=42)
+X_train, X_val, y_train, y_val = train_test_split(
+    X_tv, y_tv, test_size=0.2 / 0.9, random_state=42
 )
+
+# feature scaler
+scaler = StandardScaler().fit(X_train)
+
+
+# tensor prep
+def prepare(features, labels):
+    inputs = torch.tensor(scaler.transform(features), dtype=torch.float32)
+    targets = torch.tensor(labels.to_numpy(), dtype=torch.float32)
+    return inputs, targets
+
+
+X_train, y_train = prepare(X_train, y_train)
+X_val, y_val = prepare(X_val, y_val)
+X_test, y_test = prepare(X_test, y_test)
+# batch size: 32
+batches = DataLoader(TensorDataset(X_train, y_train), batch_size=32, shuffle=True)
+
+# model
+model = nn.Sequential(
+    # hidden layer
+    nn.Linear(11, 15),
+    # ReLU activation function
+    nn.ReLU(),
+    # output layer
+    nn.Linear(15, 1)
+)
+# MSE loss function
 loss_fn = nn.MSELoss()
-optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+# Adam optimizer
+optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
 
-
-def evaluate(X, y):
-    model.eval()
-    with torch.no_grad():
-        pred = model(X)
-    err = pred - y
-    mse = loss_fn(pred, y).item()
-    mae = err.abs().mean().item()
-    r2 = 1 - (err ** 2).sum().item() / ((y - y.mean()) ** 2).sum().item()
-    return mse, mae, r2
-
-
-# train
-EPOCHS, BATCH_SIZE = 100, 100
-
-for epoch in range(1, EPOCHS + 1):
-    t0 = time.perf_counter() # time the training pass only
+# 200 training passes
+for epoch in range(1, 201):
     model.train()
-    order = torch.randperm(len(X_train))
-    for i in range(0, len(X_train), BATCH_SIZE):
-        idx = order[i:i + BATCH_SIZE]
+    for inputs, targets in batches:
         optimizer.zero_grad()
-        loss = loss_fn(model(X_train[idx]), y_train[idx])
+        loss = loss_fn(model(inputs), targets)
         loss.backward()
         optimizer.step()
-    epoch_time = time.perf_counter() - t0
 
-    train_mse, _, _ = evaluate(X_train, y_train)
-    val_mse, val_mae, val_r2 = evaluate(X_val, y_val)
-    test_mse, test_mae, test_r2 = evaluate(X_test, y_test) # monitoring only, not used for any decision
-    print(f"Epoch {epoch:3d}/{EPOCHS} | train time {epoch_time * 1000:6.1f} ms | train mse {train_mse:.4f} | "
-          f"val mse {val_mse:.4f} mae {val_mae:.4f} r2 {val_r2:.3f} | "
-          f"test mse {test_mse:.4f} mae {test_mae:.4f} r2 {test_r2:.3f}")
+    # training and validation metrics
+    if epoch % 10 == 0:
+        model.eval()
+        with torch.no_grad():
+            train_mse = loss_fn(model(X_train), y_train).item()
+            val_mse = loss_fn(model(X_val), y_val).item()
+        print(f"Epoch {epoch:3d} | train MSE {train_mse:.4f} | val MSE {val_mse:.4f}")
 
-# evaluate on the test set
-mse, mae, r2 = evaluate(X_test, y_test)
-print(f"\nTest | mse {mse:.4f} | mae {mae:.4f} | r2 {r2:.3f}")
+model.eval()
+with torch.no_grad():
+    # test predictions
+    predictions = model(X_test)
+    mse = loss_fn(predictions, y_test).item()
+    mae = (predictions - y_test).abs().mean().item()
 
+print(f"Test | MSE {mse:.4f} | MAE {mae:.4f}")
 
 # to be done:
 # save model and size
